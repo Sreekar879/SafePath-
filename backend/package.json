@@ -1,0 +1,6 @@
+{
+  "dependencies": {
+    "expo-auth-session": "^6.2.0",
+    "expo-random": "^14.0.1"
+  }
+}

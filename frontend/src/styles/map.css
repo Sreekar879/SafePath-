@@ -1,0 +1,59 @@
+/* map.css */
+
+/*
+  This is a critical reset. It ensures that padding and borders are included
+  in the element's total width and height, preventing subtle layout bugs
+  that can arise from mixing Leaflet's CSS with React Native for Web's.
+*/
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+/* 
+  Minimal CSS is needed now that we use the flex + absolute-fill pattern.
+  We just need to ensure the root elements can host a flex layout correctly.
+*/
+html,
+body,
+#root {
+  height: 100vh;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  display: flex; /* Allow root to be a flex container */
+  flex-direction: column;
+}
+
+/* Ensure RNW's main view fills the root */
+#root > div {
+  flex: 1;
+}
+
+/* Leaflet's own CSS handles most of this now. */
+.leaflet-container {
+  background-color: #f0f0f0; /* A fallback background */
+}
+
+/* Popup styling */
+.leaflet-popup-content-wrapper {
+  border-radius: 8px;
+  padding: 8px;
+}
+
+.leaflet-popup-content h3 {
+  margin: 0 0 8px 0;
+  font-size: 14px;
+  font-weight: bold;
+}
+
+.leaflet-popup-content p {
+  margin: 0;
+  font-size: 12px;
+  color: #666;
+}
+
+.leaflet-popup-tip {
+  background: white;
+}
