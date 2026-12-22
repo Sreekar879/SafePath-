@@ -13,10 +13,13 @@ import numpy as np
 
 from dotenv import load_dotenv
 from incidents import incidents_api, IncidentQuery, query_incidents
+from madison_api import madison_api
 
 load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 app = Flask(__name__)
 app.register_blueprint(incidents_api)
+app.config["MADISON_DATABASE"] = os.getenv("MADISON_DATABASE")
+app.register_blueprint(madison_api)
 CORS(app, resources={r"/api/*": {"origins": "*"}})
 
 # --- Database Setup ---

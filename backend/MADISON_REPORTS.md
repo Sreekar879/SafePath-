@@ -67,10 +67,35 @@ successful. An inaccessible/locked/full database can prevent status recording;
 the command still fails explicitly. Run history is retained without pruning in
 this slice. Only the sync command records runs; standalone snapshot imports do not.
 
-No API, scheduler, geocoding, or UI changes are included. Small follow-ups:
-1. Read-only reports and sync-status endpoint, then list UI.
+The sync command adds no scheduler, geocoding, or UI. Remaining follow-ups:
+1. Reports list UI using the read-only endpoint below.
 2. Scheduled refresh.
 3. Location resolution with precision labels, then map integration.
 
 Tests use synthetic HTML and mocked HTTP. Manually verify against the public
 listing when changing the parser; offline tests cannot detect upstream changes.
+
+## Slice 4: read-only reports API
+
+`GET /api/madison/reports?limit=20&offset=0` returns saved `reports`, `total`,
+`limit`, `offset`, `has_more`, a coverage notice, and `sync` containing
+`latest_run` and `last_success`. Pagination is bounded (limit 1–100, offset
+0–1000000); reports sort by incident time descending with source-ID tie breakers.
+Results can shift between requests if another sync updates the dataset.
+
+The API defaults to `backend/madison.sqlite3`, independent of the server's working
+directory. Set `MADISON_DATABASE` to an absolute path in `backend/.env` to override
+it, and pass that same path to the sync command. Restart Flask after configuring.
+It opens SQLite in read-only mode and never triggers a fetch, sync, or migration.
+
+Missing, uninitialized, unreadable, or corrupt databases return HTTP 503; invalid
+pagination returns 400. A failed refresh still serves stored reports alongside
+its failed status and the previous successful run. A first-run failure returns
+an empty list with failed status and no last success. Standalone imports can
+have reports with no sync history. Consumers must inspect status rather than
+interpreting an empty list as evidence of safety. A `running` attempt may have
+been interrupted; it is not a freshness guarantee. No raw sync errors or database
+paths are included in responses. This endpoint does not add coordinates or
+connect Madison records to the existing nearby-search endpoint.
+
+Next small slice: display these saved reports and sync status in the frontend.
