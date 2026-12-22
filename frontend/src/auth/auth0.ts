@@ -1,5 +1,5 @@
 import * as WebBrowser from 'expo-web-browser';
-import { jwtDecode } from 'jwt-decode';
+import jwtDecode from 'jwt-decode';
 import Constants from 'expo-constants';
 import { Platform } from 'react-native';
 

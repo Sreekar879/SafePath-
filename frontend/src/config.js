@@ -1,5 +1,5 @@
 // API Configuration
-export const API_URL = 'http://192.168.86.21:5001';
+export const API_URL = process.env.EXPO_PUBLIC_API_URL || 'http://localhost:5001';
 
 // Map Configuration
 export const MAP_CONFIG = {

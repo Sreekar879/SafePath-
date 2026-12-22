@@ -4,32 +4,20 @@ import os
 from datetime import datetime
 import uuid
 import sqlite3
-import pandas as pd
 import math
 import requests
-from functools import wraps, lru_cache
+from functools import wraps
 from jose import jwt
-import threading
-import random
 from sklearn.cluster import DBSCAN
 import numpy as np
 
+from dotenv import load_dotenv
+from incidents import incidents_api, IncidentQuery, query_incidents
+
+load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 app = Flask(__name__)
+app.register_blueprint(incidents_api)
 CORS(app, resources={r"/api/*": {"origins": "*"}})
-
-# --- Crime Data Processor ---
-class CrimeDataProcessor:
-    def __init__(self, filepath):
-        # Ensure the data directory and file exist
-        if not os.path.exists(filepath):
-            raise FileNotFoundError(f"Data file not found at {filepath}")
-        self.df = pd.read_csv(filepath)
-        # Convert timestamp column to datetime objects for later use
-        self.df['timestamp'] = pd.to_datetime(self.df['timestamp'])
-
-    def get_all_crimes(self):
-        # Convert dataframe to a list of dictionaries
-        return self.df.to_dict('records')
 
 # --- Database Setup ---
 def init_database():
@@ -55,26 +43,6 @@ def init_database():
     ''')
     conn.commit()
     conn.close()
-
-# Initialize crime data processor
-crime_processor = CrimeDataProcessor('data/crime_data.csv')
-
-# --- API Endpoints ---
-
-@app.route('/api/nearby-crimes', methods=['GET'])
-def get_nearby_crimes():
-    """
-    Returns historical crime data.
-    """
-    try:
-        all_crimes = crime_processor.get_all_crimes()
-        # Handle date serialization for JSON
-        for crime in all_crimes:
-            if 'timestamp' in crime and isinstance(crime['timestamp'], datetime):
-                crime['timestamp'] = crime['timestamp'].isoformat()
-        return jsonify(all_crimes)
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
 
 @app.route('/api/reports', methods=['GET'])
 def get_reports():
@@ -221,36 +189,15 @@ def haversine(lat1, lon1, lat2, lon2):
 
 @app.route('/api/safety-rating', methods=['GET'])
 def get_safety_rating():
+    """Legacy endpoint: incident availability must never imply a safety rating."""
     try:
-        lat = float(request.args.get('lat'))
-        lon = float(request.args.get('lon'))
-        now = datetime.now()
-        one_year_ago = now.replace(year=now.year - 1)
-        crimes = crime_processor.get_all_crimes()
-        # Filter crimes within 500 meters and last year
-        nearby_crimes = [
-            crime for crime in crimes
-            if (
-                'latitude' in crime and 'longitude' in crime and 'timestamp' in crime and
-                haversine(lat, lon, float(crime['latitude']), float(crime['longitude'])) <= 500 and
-                pd.to_datetime(crime['timestamp']) >= one_year_ago
-            )
-        ]
-        count = len(nearby_crimes)
-        if count <= 2:
-            rating = 'safe'
-        elif count <= 5:
-            rating = 'caution'
-        else:
-            rating = 'danger'
-        return jsonify({
-            'status': 'success',
-            'rating': rating,
-            'score': count,
-            'timestamp': now.isoformat()
-        })
-    except Exception as e:
-        return jsonify({'status': 'error', 'message': str(e)}), 400
+        query = IncidentQuery.parse(request.args)
+    except ValueError as error:
+        return jsonify({'status': 'invalid_query', 'rating': 'unknown', 'message': str(error)}), 400
+    result, status = query_incidents(query)
+    result['rating'] = 'unknown'
+    result['score'] = None
+    return jsonify(result), status
 
 def find_danger_zones(crimes, min_crimes=3, radius_m=200):
     zones = []
@@ -282,46 +229,19 @@ def find_danger_zones(crimes, min_crimes=3, radius_m=200):
             })
     return zones
 
-CRIMEOMETER_API_KEY = "Re8JABNyH9azjNR5iTTpUyi3S9JEuRy9TC6iOdvd"
-CRIMEOMETER_API_URL = "https://api.crimeometer.com/v1/incidents/raw-data"
-
-def fetch_crimeometer_incidents(lat, lon, radius_m=16090, days=90):
-    # radius_m default is 10 miles (16090 meters)
-    from datetime import datetime, timedelta
-    now = datetime.utcnow()
-    start = now - timedelta(days=days)
-    params = {
-        "lat": lat,
-        "lon": lon,
-        "distance": f"{int(radius_m/1609)}mi",  # convert meters to miles
-        "datetime_ini": start.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
-        "datetime_end": now.strftime("%Y-%m-%dT%H:%M:%S.000Z")
-    }
-    headers = {"x-api-key": CRIMEOMETER_API_KEY}
-    response = requests.get(CRIMEOMETER_API_URL, headers=headers, params=params)
-    print("Crimeometer API status code:", response.status_code)
-    data = response.json()
-    print("Crimeometer API response:", data)
-    # Return a list of dicts with latitude and longitude
-    return [
-        {
-            "latitude": inc["incident_latitude"],
-            "longitude": inc["incident_longitude"]
-        }
-        for inc in data.get("incidents", [])
-        if inc.get("incident_latitude") and inc.get("incident_longitude")
-    ]
-
 @app.route('/api/danger-zones', methods=['GET'])
 def get_danger_zones():
     try:
         lat = request.args.get('lat', type=float)
         lon = request.args.get('lon', type=float)
-        if lat is None or lon is None:
-            return jsonify([])
-        # Fetch live incidents (or sample data)
-        live_incidents = fetch_crimeometer_incidents(lat, lon)
-        print(f"Fetched {len(live_incidents)} live incidents from Crimeometer")
+        try:
+            query = IncidentQuery.parse(request.args)
+        except ValueError as error:
+            return jsonify({'status': 'invalid_query', 'message': str(error)}), 400
+        result, status = query_incidents(query)
+        if status != 200:
+            return jsonify(result), status
+        live_incidents = result['incidents']
         # Optionally, add user reports as before
         conn = sqlite3.connect('database.db')
         conn.row_factory = sqlite3.Row
@@ -371,112 +291,6 @@ def clear_reports():
     conn.commit()
     conn.close()
     return jsonify({'status': 'success', 'message': 'All reports deleted'})
-
-# Simple in-memory cache for live crimes
-live_crimes_cache = {}
-live_crimes_cache_lock = threading.Lock()
-
-@app.route('/api/live-crimes', methods=['GET'])
-def get_live_crimes():
-    """
-    Returns recent individual crime incidents from Crimeometer for a given lat/lon.
-    Query params: lat, lon, radius_m (optional, default 16090), days (optional, default 30)
-    """
-    try:
-        lat = request.args.get('lat', type=float)
-        lon = request.args.get('lon', type=float)
-        radius_m = request.args.get('radius_m', default=16090, type=int)
-        days = request.args.get('days', default=30, type=int)
-        if lat is None or lon is None:
-            return jsonify({'error': 'lat and lon are required'}), 400
-        cache_key = f"{lat:.4f},{lon:.4f},{radius_m},{days}"
-        # Fetch incidents from Crimeometer
-        from datetime import datetime, timedelta
-        now = datetime.utcnow()
-        start = now - timedelta(days=days)
-        params = {
-            "lat": lat,
-            "lon": lon,
-            "distance": f"{int(radius_m/1609)}mi",
-            "datetime_ini": start.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
-            "datetime_end": now.strftime("%Y-%m-%dT%H:%M:%S.000Z")
-        }
-        headers = {"x-api-key": CRIMEOMETER_API_KEY}
-        response = requests.get(CRIMEOMETER_API_URL, headers=headers, params=params)
-        if response.status_code == 429:
-            # Rate limit exceeded, serve cached/sample data
-            with live_crimes_cache_lock:
-                if cache_key in live_crimes_cache:
-                    print("Serving cached live crimes for:", cache_key)
-                    return jsonify(live_crimes_cache[cache_key])
-                # If no cache, serve static sample for Chicago
-                if abs(lat - 41.8781) < 0.1 and abs(lon + 87.6298) < 0.1:
-                    print("Serving static sample data for Chicago")
-                    # Expanded sample: 50+ points across Chicago
-                    sample = [
-                        {"latitude": 41.8781, "longitude": -87.6298, "type": "theft", "severity": "property-crime", "timestamp": "2024-05-01T12:00:00Z"},
-                        {"latitude": 41.881, "longitude": -87.63, "type": "assault", "severity": "violent-crime", "timestamp": "2024-05-01T13:00:00Z"},
-                        {"latitude": 41.88, "longitude": -87.62, "type": "burglary", "severity": "property-crime", "timestamp": "2024-05-01T14:00:00Z"},
-                        {"latitude": 41.879, "longitude": -87.628, "type": "robbery", "severity": "violent-crime", "timestamp": "2024-05-01T15:00:00Z"},
-                        {"latitude": 41.877, "longitude": -87.631, "type": "vandalism", "severity": "property-crime", "timestamp": "2024-05-01T16:00:00Z"},
-                    ]
-                    # Add 45 more points spread across Chicago
-                    for i in range(45):
-                        sample.append({
-                            "latitude": round(random.uniform(41.75, 42.02), 5),
-                            "longitude": round(random.uniform(-87.85, -87.55), 5),
-                            "type": random.choice(["theft", "assault", "burglary", "robbery", "vandalism", "arson", "fraud", "drugs"]),
-                            "severity": random.choice(["property-crime", "violent-crime", "other"]),
-                            "timestamp": f"2024-05-01T{random.randint(0,23):02d}:00:00Z"
-                        })
-                    return jsonify(sample)
-                print("No cache/sample data available for:", cache_key)
-                return jsonify([])
-        data = response.json()
-        # Return a list of dicts with lat, lon, type, severity, timestamp
-        crimes = []
-        for inc in data.get("incidents", []):
-            if inc.get("incident_latitude") and inc.get("incident_longitude"):
-                crimes.append({
-                    "latitude": inc["incident_latitude"],
-                    "longitude": inc["incident_longitude"],
-                    "type": inc.get("incident_offense"),
-                    "severity": inc.get("incident_offense_category"),
-                    "timestamp": inc.get("incident_date"),
-                })
-        # Cache the result
-        with live_crimes_cache_lock:
-            live_crimes_cache[cache_key] = crimes
-        return jsonify(crimes)
-    except Exception as e:
-        # On error, try to serve cache/sample
-        cache_key = f"{lat:.4f},{lon:.4f},{radius_m},{days}"
-        with live_crimes_cache_lock:
-            if cache_key in live_crimes_cache:
-                print("Serving cached live crimes for:", cache_key)
-                return jsonify(live_crimes_cache[cache_key])
-            if abs(lat - 41.8781) < 0.1 and abs(lon + 87.6298) < 0.1:
-                print("Serving static sample data for Chicago (error fallback)")
-                # Expanded sample: 50+ points across Chicago
-                sample = [
-                    {"latitude": 41.8781, "longitude": -87.6298, "type": "theft", "severity": "property-crime", "timestamp": "2024-05-01T12:00:00Z"},
-                    {"latitude": 41.881, "longitude": -87.63, "type": "assault", "severity": "violent-crime", "timestamp": "2024-05-01T13:00:00Z"},
-                    {"latitude": 41.88, "longitude": -87.62, "type": "burglary", "severity": "property-crime", "timestamp": "2024-05-01T14:00:00Z"},
-                    {"latitude": 41.879, "longitude": -87.628, "type": "robbery", "severity": "violent-crime", "timestamp": "2024-05-01T15:00:00Z"},
-                    {"latitude": 41.877, "longitude": -87.631, "type": "vandalism", "severity": "property-crime", "timestamp": "2024-05-01T16:00:00Z"},
-                ]
-                # Add 45 more points spread across Chicago
-                for i in range(45):
-                    sample.append({
-                        "latitude": round(random.uniform(41.75, 42.02), 5),
-                        "longitude": round(random.uniform(-87.85, -87.55), 5),
-                        "type": random.choice(["theft", "assault", "burglary", "robbery", "vandalism", "arson", "fraud", "drugs"]),
-                        "severity": random.choice(["property-crime", "violent-crime", "other"]),
-                        "timestamp": f"2024-05-01T{random.randint(0,23):02d}:00:00Z"
-                    })
-                return jsonify(sample)
-        print("No cache/sample data available for:", cache_key)
-        return jsonify([])
 
 @app.route('/api/push-token', methods=['POST'])
 @requires_auth

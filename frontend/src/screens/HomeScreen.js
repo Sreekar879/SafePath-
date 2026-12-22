@@ -9,19 +9,18 @@ import {
   ScrollView,
   Image,
   Dimensions,
-  Switch,
   Platform,
   ImageBackground,
 } from 'react-native';
 import * as Location from 'expo-location';
-import * as Notifications from 'expo-notifications';
 import { LinearGradient } from 'expo-linear-gradient';
 import { MaterialIcons, FontAwesome, Ionicons } from '@expo/vector-icons';
 import axios from 'axios';
 import { loginWithAuth0 } from '../auth/auth0'; // adjust path as needed
 import jwtDecode from 'jwt-decode';
 
-const API_BASE_URL = 'http://localhost:5001/api';
+import { API_URL } from '../config';
+const API_BASE_URL = `${API_URL}/api`;
 const { width } = Dimensions.get('window');
 
 const safetyTips = [
@@ -32,64 +31,22 @@ const safetyTips = [
   'Avoid poorly lit areas when possible.',
 ];
 
-const recentReports = [
-  { id: 1, title: 'Suspicious activity', time: '2 min ago', distance: '2 blocks', type: 'danger' },
-  { id: 2, title: 'Streetlight out', time: '10 min ago', distance: '1 block', type: 'warning' },
-  { id: 3, title: 'Loud noise', time: '20 min ago', distance: '3 blocks', type: 'warning' },
-];
-
-function haversine(lat1, lon1, lat2, lon2) {
-  const R = 6371000; // meters
-  const toRad = (x) => x * Math.PI / 180;
-  const dLat = toRad(lat2 - lat1);
-  const dLon = toRad(lon2 - lon1);
-  const a = Math.sin(dLat/2) * Math.sin(dLat/2) +
-            Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) *
-            Math.sin(dLon/2) * Math.sin(dLon/2);
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
-  return R * c;
-}
-
-async function fetchDangerZones() {
-  const response = await axios.get(`${API_BASE_URL}/danger-zones`);
-  return response.data;
-}
-
-// Set initialRegion to Chicago for demo/testing
-const initialRegion = {
-  latitude: 41.8781,
-  longitude: -87.6298,
-  latitudeDelta: 0.09,
-  longitudeDelta: 0.09,
-};
-
 export default function HomeScreen({ navigation }) {
-  const [location, setLocation] = useState(null);
   const [safetyRating, setSafetyRating] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-  const [dangerZones, setDangerZones] = useState([]);
   const [tipIndex, setTipIndex] = useState(0);
   const [lastUpdated, setLastUpdated] = useState(new Date());
-  const [alertsEnabled, setAlertsEnabled] = useState(true);
   const [user, setUser] = useState(null);
   const [accessToken, setAccessToken] = useState(null);
 
   useEffect(() => {
     setupLocationTracking();
-    setupNotifications();
     const tipInterval = setInterval(() => {
       setTipIndex((prev) => (prev + 1) % safetyTips.length);
     }, 5000);
-    fetchDangerZones().then(setDangerZones).catch(console.error);
     return () => clearInterval(tipInterval);
   }, []);
-
-  useEffect(() => {
-    if (location && dangerZones.length > 0) {
-      updateSafetyRating(location.coords);
-    }
-  }, [location, dangerZones]);
 
   useEffect(() => {
     if (Platform.OS === 'web' && window.location.hash) {
@@ -107,10 +64,6 @@ export default function HomeScreen({ navigation }) {
     }
   }, []);
 
-  const setupNotifications = async () => {
-    await Notifications.requestPermissionsAsync();
-  };
-
   const setupLocationTracking = async () => {
     try {
       const { status } = await Location.requestForegroundPermissionsAsync();
@@ -119,7 +72,6 @@ export default function HomeScreen({ navigation }) {
         return;
       }
       const initialLocation = await Location.getCurrentPositionAsync({});
-      setLocation(initialLocation);
       await updateSafetyRating(initialLocation.coords);
     } catch (err) {
       setError('Error getting location: ' + err.message);
@@ -128,58 +80,20 @@ export default function HomeScreen({ navigation }) {
     }
   };
 
-  const handleLocationUpdate = async (newLocation) => {
-    setLocation(newLocation);
-  };
-
-  const isUserInDangerZone = (coords) => {
-    return dangerZones.some(zone => {
-      const dist = haversine(
-        coords.latitude,
-        coords.longitude,
-        zone.location.latitude,
-        zone.location.longitude
-      );
-      return dist <= zone.radius;
-    });
-  };
-
   const updateSafetyRating = async (coords) => {
     try {
-      if (isUserInDangerZone(coords)) {
-        setSafetyRating({ rating: 'Danger', score: 'In Danger Zone' });
-        await Notifications.scheduleNotificationAsync({
-          content: {
-            title: '⚠️ Danger Zone Alert',
-            body: 'You have entered a high-risk area. Please exercise caution.',
-          },
-          trigger: null,
-        });
-        setLastUpdated(new Date());
-        return;
-      }
-      const response = await axios.get(`${API_BASE_URL}/safety-rating`, {
-        params: {
-          lat: coords.latitude,
-          lon: coords.longitude,
-        },
+      const response = await axios.get(`${API_BASE_URL}/incidents`, {
+        params: { lat: coords.latitude, lon: coords.longitude, radius_m: 5000, days: 30 },
+        timeout: 18000,
       });
-      let { rating, score } = response.data;
-      rating = rating.charAt(0).toUpperCase() + rating.slice(1).toLowerCase();
-      setSafetyRating({ rating, score });
-      setLastUpdated(new Date());
-      if (rating === 'Danger') {
-        await Notifications.scheduleNotificationAsync({
-          content: {
-            title: '⚠️ Danger Zone Alert',
-            body: 'You have entered a high-risk area. Please exercise caution.',
-          },
-          trigger: null,
-        });
-      }
-    } catch (err) {
-      console.error('Error updating safety rating:', err);
-      setSafetyRating({ rating: 'Unknown', score: '-' });
+      const data = response.data;
+      setSafetyRating({
+        rating: `${data.incidents.length} incidents${data.status === 'partial' ? ' (partial)' : ''}`,
+        message: `${data.message} Within 5 km over the past 30 days. Source: ${data.source.name}.`,
+      });
+    } catch {
+      setSafetyRating({ rating: 'Data unavailable', message: 'Incident data could not be retrieved. Missing data does not establish safety.' });
+    } finally {
       setLastUpdated(new Date());
     }
   };
@@ -266,24 +180,13 @@ export default function HomeScreen({ navigation }) {
         <LinearGradient colors={getRatingColor(safetyRating?.rating)} style={styles.statusCard}>
           <View style={styles.statusIcon}>{getRatingIcon(safetyRating?.rating)}</View>
           <View style={{ flex: 1 }}>
-            <Text style={styles.statusLabel}>Current Safety Status</Text>
-            <Text style={styles.statusValue}>{safetyRating?.rating || 'Unknown'}</Text>
-            <Text style={styles.statusScore}>Score: {safetyRating?.score}</Text>
+            <Text style={styles.statusLabel}>Reported incident activity</Text>
+            <Text style={styles.statusValue}>{safetyRating?.rating || 'Data unavailable'}</Text>
             {/* Personalized message */}
-            <Text style={styles.personalMsg}>You are in a Safe Zone • Last incident 2 blocks away</Text>
+            <Text style={styles.personalMsg}>{safetyRating?.message}</Text>
             {/* Last updated timestamp */}
-            <Text style={styles.lastUpdated}>Last updated: {lastUpdated.toLocaleTimeString()}</Text>
-            {/* Alert toggle */}
-            <View style={styles.alertRow}>
-              <MaterialIcons name="notifications-active" size={18} color="#fff" style={{ marginRight: 4 }} />
-              <Text style={{ color: '#fff', fontSize: 14, marginRight: 8 }}>Alerts</Text>
-              <Switch
-                value={alertsEnabled}
-                onValueChange={setAlertsEnabled}
-                thumbColor={alertsEnabled ? '#43e97b' : '#ccc'}
-                trackColor={{ true: '#38f9d7', false: '#888' }}
-              />
-            </View>
+            <Text style={styles.lastUpdated}>Last checked: {lastUpdated.toLocaleTimeString()}</Text>
+
           </View>
         </LinearGradient>
 
@@ -299,24 +202,6 @@ export default function HomeScreen({ navigation }) {
               <Text style={styles.mapCardBtnText}>View Map</Text>
             </TouchableOpacity>
           </ImageBackground>
-        </View>
-
-        {/* Recent Reports Feed with icons and categories */}
-        <View style={styles.feedCard}>
-          <Text style={styles.feedTitle}>Recent Reports</Text>
-          {recentReports.map((r) => (
-            <View key={r.id} style={styles.feedItem}>
-              <MaterialIcons
-                name={r.type === 'danger' ? 'report-problem' : r.title.toLowerCase().includes('light') ? 'highlight' : r.title.toLowerCase().includes('noise') ? 'volume-up' : 'warning'}
-                size={20}
-                color={r.type === 'danger' ? '#e74c3c' : '#f1c40f'}
-                style={{ marginRight: 8 }}
-              />
-              <Text style={styles.feedText}>{r.title}</Text>
-              <Text style={styles.feedCategory}>{r.type === 'danger' ? 'Criminal Activity' : 'Infrastructure'}</Text>
-              <Text style={styles.feedMeta}>{r.time} • {r.distance}</Text>
-            </View>
-          ))}
         </View>
 
         {/* Safety Tip Carousel */}
