@@ -1,4 +1,4 @@
-# Madison reports — slice 1
+# Madison reports — fetching and storage
 
 Run from `backend` after installing requirements:
 
@@ -21,12 +21,33 @@ There is no documented API contract for this HTML parser. Network errors, change
 markup, and malformed rows fail explicitly instead of looking like zero incidents.
 The command makes one request, has timeouts, and does not retry automatically.
 
-This slice adds no API routes, database writes, scheduler, geocoding, or UI changes.
-Small follow-ups:
-1. SQLite storage and idempotent updates keyed by source ID.
-2. Manual sync with persisted success/failure status, then scheduled refresh.
-3. Read-only reports endpoint and list UI.
-4. Location resolution with precision labels, then map integration.
+## Slice 2: SQLite storage
+
+Import the fetcher's JSON into an explicitly selected database (from `backend`):
+
+```sh
+python madison_reports.py > /tmp/madison-snapshot.json && python madison_storage.py /tmp/madison-snapshot.json --database madison.sqlite3
+```
+
+`save_snapshot(database, snapshot)` stores normalized reports in a separate
+`madison_reports` table. It does not modify existing community-report tables.
+The `(source, source_id)` primary key prevents duplicate reports. Newer retrievals
+replace saved details, including null addresses; equal or older retrievals do not
+replace newer data. First-seen time records the first successful local import,
+while last-seen time records the latest imported retrieval containing that report.
+Neither is the original publication time. A source URL changing creates a new ID;
+this does not deduplicate different reports about the same real-world event.
+
+Each batch is transactional: a failed report write rolls back every report change
+in that batch. Reports missing from later listing pages are retained because the
+listing is partial. The importer expects JSON from our fetcher, not arbitrary
+user-submitted report data. Its count is distinct submitted reports, not new rows.
+Tests use temporary SQLite files and never modify the app's database.
+
+No API, scheduler, geocoding, or UI changes are included. Small follow-ups:
+1. Manual sync with persisted success/failure status, then scheduled refresh.
+2. Read-only reports endpoint and list UI.
+3. Location resolution with precision labels, then map integration.
 
 Tests use synthetic HTML and mocked HTTP. Manually verify against the public
 listing when changing the parser; offline tests cannot detect upstream changes.
