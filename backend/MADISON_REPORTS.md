@@ -1,4 +1,4 @@
-# Madison reports — fetching and storage
+# Madison reports — fetching, storage, and sync
 
 Run from `backend` after installing requirements:
 
@@ -44,9 +44,32 @@ listing is partial. The importer expects JSON from our fetcher, not arbitrary
 user-submitted report data. Its count is distinct submitted reports, not new rows.
 Tests use temporary SQLite files and never modify the app's database.
 
+## Slice 3: one-command sync
+
+From `backend`:
+
+```sh
+python madison_sync.py --database madison.sqlite3
+```
+
+The command fetches one listing and saves it without an intermediate JSON file.
+It prints JSON with the run ID, status, and distinct submitted report count on
+success; failures print to stderr and exit nonzero. There are no automatic retries.
+
+`madison_sync_runs` records each attempt's start/end times, status, report count,
+and a bounded error message. A running attempt is saved before network access.
+Report writes and the successful status commit together in one transaction.
+On failure, report changes roll back and the failed status is saved separately;
+previous reports and successful run history remain available.
+
+An interrupted process can leave a `running` row, which means incomplete, not
+successful. An inaccessible/locked/full database can prevent status recording;
+the command still fails explicitly. Run history is retained without pruning in
+this slice. Only the sync command records runs; standalone snapshot imports do not.
+
 No API, scheduler, geocoding, or UI changes are included. Small follow-ups:
-1. Manual sync with persisted success/failure status, then scheduled refresh.
-2. Read-only reports endpoint and list UI.
+1. Read-only reports and sync-status endpoint, then list UI.
+2. Scheduled refresh.
 3. Location resolution with precision labels, then map integration.
 
 Tests use synthetic HTML and mocked HTTP. Manually verify against the public

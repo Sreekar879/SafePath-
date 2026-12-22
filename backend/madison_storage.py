@@ -50,16 +50,25 @@ def save_snapshot(database, snapshot):
     retrieved = datetime.fromisoformat(snapshot['retrieved_at'].replace('Z', '+00:00'))
     if retrieved.tzinfo is None:
         raise ValueError('retrieved_at must include a timezone')
+    with closing(sqlite3.connect(database)) as connection:
+        with connection:
+            return save_snapshot_in_transaction(connection, snapshot)
+
+
+def save_snapshot_in_transaction(connection, snapshot):
+    """Write using the caller's transaction, without committing or closing it."""
+    retrieved = datetime.fromisoformat(snapshot['retrieved_at'].replace('Z', '+00:00'))
+    if retrieved.tzinfo is None:
+        raise ValueError('retrieved_at must include a timezone')
     retrieved_at = retrieved.astimezone(timezone.utc).isoformat(timespec='microseconds')
     reports = snapshot['reports']
     if not isinstance(reports, list):
         raise ValueError('reports must be a list')
-    with closing(sqlite3.connect(database)) as connection:
-        with connection:
-            connection.execute(SCHEMA)
-            for report in reports:
-                connection.execute(UPSERT, {**report, 'retrieved_at': retrieved_at})
-    return len({(report['source'], report['source_id']) for report in reports})
+    count = len({(report['source'], report['source_id']) for report in reports})
+    connection.execute(SCHEMA)
+    for report in reports:
+        connection.execute(UPSERT, {**report, 'retrieved_at': retrieved_at})
+    return count
 
 
 if __name__ == '__main__':
